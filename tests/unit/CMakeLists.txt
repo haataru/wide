@@ -14,7 +14,6 @@ target_sources(widedb_unit_tests PRIVATE
 target_link_libraries(widedb_unit_tests PRIVATE
     widedb_core
     GTest::gtest_main
-    uring
 )
 
 target_compile_options(widedb_unit_tests PRIVATE

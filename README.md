@@ -1,61 +1,53 @@
 # Wide
 
 [![C++](https://img.shields.io/badge/C%2B%2B-23-blue.svg?logo=cplusplus)](https://isocpp.org)
-[![License](https://img.shields.io/badge/license-GPLv3-green.svg?logo=gnu)](https://www.gnu.org/licenses/gpl-3.0)
-[![Status](https://img.shields.io/badge/status-early%20access-orange.svg)](https://github.com/haataru/wide)
+[![License](https://img.shields.io/badge/license-GPLv3-green.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![CI](https://github.com/haataru/wide/actions/workflows/ci.yml/badge.svg)](https://github.com/haataru/wide/actions/workflows/ci.yml)
 
-## Overview
+An immutable SSTable storage SDK for C++23. Wide provides asynchronous
+pipelined file writes, point lookup through a block index and Bloom filter,
+and forward range scans with a single data-block buffer per cursor.
 
-A hyper-optimized, zero-copy, C++23 immutable block storage SDK designed as a
-foundational layer for building high-performance database engines.
+Wide is a storage component, not a database: it has no WAL, MemTable,
+compaction or query planner. It uses Linux io_uring and buffered SSTable
+I/O. The underlying file wrapper can opt in to direct I/O. Successful
+builder finalization requires full writes followed by file fsync; atomic
+publication is the caller's responsibility.
 
-This SDK provides a bare-metal interface for writing and reading Sorted String
-Tables (SSTables). The SSTable builder and reader use buffered
-I/O via Linux `io_uring`; the underlying file wrapper can also request direct I/O.
+## Build and test
 
-There are no MemTables, no WALs, and no high-level query planners. It is
-strictly a low-level engine that provides extremely fast, pipelined disk I/O
-with ~0 ms overhead.
+Requires Linux with io_uring, GCC 13+ with C++23 support, CMake 3.25+,
+pkg-config and liburing development headers/library.
 
-## Key Features
-
-- **C++23 & Zero-Cost Abstractions**: Written in modern C++ without exceptions.
-  Errors are handled via `std::expected`.
-- **Pure `io_uring`**: Fully asynchronous I/O framework (`EventLoop`,
-  `AsyncFile`) leveraging `io_uring` for submission and completion queue polling.
-- **Direct I/O (`O_DIRECT`)**: Optional in the file wrapper; not a durability guarantee.
-  Memory is strictly 4KB-aligned via `posix_memalign`.
-- **Immutable SSTables**: Pipelined concurrent block writes (up to 64 in-flight).
-  Footer includes a binary-searchable Index and a Bloom Filter for fast `get()`
-  lookups.
-- **Zero-Copy Architecture**: Uses `std::span` and raw byte vectors to avoid
-  unnecessary memory allocations.
-
-> [!IMPORTANT]
-> Requires Linux. `io_uring` and `O_DIRECT` are not portable — macOS and Windows
-> are not supported.
-
-## Building
-
-Requires Linux (for `io_uring`), GCC 13+ or Clang 18+, and CMake 3.25+.
-
-```bash
-mkdir build && cd build
-cmake ..
-make -j$(nproc)
-./tests/unit/widedb_unit_tests
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
 ```
 
-> [!TIP]
-> Build with `-DCMAKE_BUILD_TYPE=Release` for production numbers. Debug builds
-> disable key inlining and can be 5–10× slower.
+## Install and consume
 
-## Learn more
+```sh
+cmake -S . -B build-sdk -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+cmake --build build-sdk --parallel
+cmake --install build-sdk --prefix "$HOME/.local"
+```
 
-- Read the [IO Framework docs](docs/framework.md).
-- Read the [Storage Engine docs](docs/storage_engine.md).
-- See the [sequential reads and range scan API](docs/range-scan.md).
-- Run the [reproducible SSTable benchmark](benchmarks/README.md).
-- See the [SSTable V1 file format and finish guarantees](docs/sstable-format.md).
-- Open an issue or start a discussion on GitHub.
+In a downstream CMake project:
+
+```cmake
+find_package(Wide 1 CONFIG REQUIRED)
+target_link_libraries(my_target PRIVATE Wide::core)
+```
+
+See the [SDK interface and installation guide](docs/api.md) and
+[external consumer example](examples/consumer) for details.
+
+## Documentation
+
+- [I/O framework](docs/framework.md)
+- [Storage engine](docs/storage_engine.md)
+- [SSTable V1 file format and finish guarantees](docs/sstable-format.md)
+- [Sequential reads and range scans](docs/range-scan.md)
+- [Testing and normal failure coverage](docs/testing.md)
+- [Reproducible SSTable benchmark](benchmarks/README.md)
