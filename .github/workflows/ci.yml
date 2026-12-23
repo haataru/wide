@@ -52,8 +52,8 @@ jobs:
             cmake \
             ninja-build \
             ccache \
-            liburing-dev \
-            libnuma-dev
+            pkg-config \
+            liburing-dev
 
       - name: Show compiler version
         run: g++ --version
@@ -106,6 +106,15 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure --no-tests=error
 
+      - name: Test installed package with an external consumer
+        run: |
+          cmake --install build --prefix "$RUNNER_TEMP/wide-prefix"
+          mv "$RUNNER_TEMP/wide-prefix" "$RUNNER_TEMP/wide-relocated"
+          cmake -S examples/consumer -B build-consumer -G Ninja \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/wide-relocated"
+          cmake --build build-consumer
+          ./build-consumer/wide_example
+
   # ---------------------------------------------------------------------------
   # Sanitizers: catch memory errors and UB that a normal build silently ignores.
   # ---------------------------------------------------------------------------
@@ -123,7 +132,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build liburing-dev libnuma-dev
+            build-essential cmake ninja-build pkg-config liburing-dev
 
       - name: Configure
         run: |
@@ -161,7 +170,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential clang-tidy-20 cmake ninja-build liburing-dev libnuma-dev
+            build-essential clang-tidy-20 cmake ninja-build pkg-config liburing-dev
 
       - name: Configure compilation database
         run: |
