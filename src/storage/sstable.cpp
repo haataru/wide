@@ -3,9 +3,61 @@
 #include <unistd.h>
 #include <cstring>
 #include <algorithm>
-#include <iostream>
+#include <bit>
+#include <limits>
 
 namespace widedb::storage {
+
+namespace {
+// Existing tables used native-endian integers. V1 freezes the little-endian layout.
+static_assert(std::endian::native == std::endian::little);
+constexpr char kFormatMagic[] = {'W', 'I', 'D', 'E'};
+constexpr uint32_t kFormatVersion = 1;
+constexpr size_t kFormatTagSize = sizeof(kFormatMagic) + sizeof(kFormatVersion);
+
+// Each pending completion owns the batch, including its file and buffers. The
+// builder can go away as soon as finish() returns.
+struct WriteBatch : std::enable_shared_from_this<WriteBatch> {
+    std::unique_ptr<io::AsyncFile> file;
+    std::vector<std::shared_ptr<io::IoBuffer>> blocks;
+    EmptyCallback complete;
+    size_t next = 0;
+    size_t in_flight = 0;
+    std::error_code error;
+    bool pumping = false;
+
+    void pump() {
+        // AsyncFile can report SQ exhaustion inline.
+        if (pumping) return;
+        pumping = true;
+        while (!error && next < blocks.size() && in_flight < 64) {
+            const size_t i = next++;
+            ++in_flight;
+            file->write(static_cast<uint64_t>(i) * 4096, blocks[i]->span(),
+                [self = shared_from_this(), i](int res, uint32_t) {
+                    if (!self->error) {
+                        if (res < 0) self->error = {-res, std::system_category()};
+                        else if (static_cast<size_t>(res) != self->blocks[i]->capacity())
+                            self->error = std::make_error_code(std::errc::io_error);
+                    }
+                    --self->in_flight;
+                    self->pump();
+                });
+        }
+        pumping = false;
+        if (in_flight != 0) return;
+        if (error) {
+            if (complete) complete(std::unexpected(error));
+            return;
+        }
+        file->fsync([self = shared_from_this()](int res, uint32_t) {
+            if (!self->complete) return;
+            if (res < 0) self->complete(std::unexpected(std::error_code(-res, std::system_category())));
+            else self->complete({});
+        });
+    }
+};
+} // namespace
 
 class StorageErrorCategory : public std::error_category {
 public:
@@ -17,6 +69,7 @@ public:
             case StorageError::kChecksumMismatch: return "Checksum mismatch";
             case StorageError::kIoError: return "IO error";
             case StorageError::kValueTooLarge: return "Value too large";
+            case StorageError::kUnsupportedFormat: return "Unsupported SSTable format";
             default: return "Unknown storage error";
         }
     }
@@ -64,6 +117,7 @@ void SstableBuilder::flush_data_block() {
     // Write restart points at the very end of the block
     uint32_t num_restarts = restart_points.size();
     uint16_t restarts_offset = 4096 - 4 - num_restarts * 2;
+    std::memset(ptr, 0, (start_ptr + restarts_offset) - ptr);
     std::memcpy(start_ptr + restarts_offset, restart_points.data(), num_restarts * 2);
     std::memcpy(start_ptr + 4096 - 4, &num_restarts, 4);
     
@@ -74,6 +128,7 @@ void SstableBuilder::flush_data_block() {
 }
 
 auto SstableBuilder::add(Slice key, Slice value, Timestamp ts) -> std::expected<void, std::error_code> {
+    if (finish_called_) return std::unexpected(std::make_error_code(std::errc::operation_not_permitted));
     // Per-entry size: key + value + timestamp + 2 length prefixes,
     // plus 2 bytes for this entry's restart point.
     // It does NOT include the 8 block-level bytes: 4 for the entry count
@@ -100,20 +155,16 @@ auto SstableBuilder::add(Slice key, Slice value, Timestamp ts) -> std::expected<
     return {};
 }
 
-void SstableBuilder::try_finish() {
-    if (in_flight_writes_ == 0 && finish_called_) {
-        if (finish_cb_) finish_cb_({});
-    }
-}
-
 void SstableBuilder::finish(EmptyCallback cb) {
-    flush_data_block(); // flush last block
-    
-    finish_cb_ = std::move(cb);
+    if (finish_called_) {
+        if (cb) cb(std::unexpected(std::make_error_code(std::errc::operation_not_permitted)));
+        return;
+    }
     finish_called_ = true;
-    
+    flush_data_block();
+
     // Serialize index block
-    uint32_t index_size = 4;
+    uint64_t index_size = 4;
     for (const auto& idx : index_) {
         index_size += 4 + idx.first_key.size() + 8;
     }
@@ -121,7 +172,13 @@ void SstableBuilder::finish(EmptyCallback cb) {
     auto filter_data = filter_.data();
     uint32_t filter_size = filter_data.size();
     
-    uint32_t payload_size = index_size + 4 + filter_size;
+    // A single io_uring completion must be able to report the footer length.
+    const uint64_t payload_bytes = index_size + 4 + filter_size + kFormatTagSize;
+    if (payload_bytes + 4 + 4095 > std::numeric_limits<int>::max()) {
+        if (cb) cb(std::unexpected(std::make_error_code(std::errc::file_too_large)));
+        return;
+    }
+    uint32_t payload_size = static_cast<uint32_t>(payload_bytes);
     uint32_t total_footer_size = payload_size + 4;
     uint32_t aligned_footer_size = (total_footer_size + 4095) & ~4095;
     
@@ -146,39 +203,17 @@ void SstableBuilder::finish(EmptyCallback cb) {
     std::memcpy(ptr, &filter_size, 4); ptr += 4;
     std::memcpy(ptr, filter_data.data(), filter_size); ptr += filter_size;
     
+    std::memcpy(ptr, kFormatMagic, sizeof(kFormatMagic)); ptr += sizeof(kFormatMagic);
+    std::memcpy(ptr, &kFormatVersion, sizeof(kFormatVersion));
     std::memcpy(footer_buf->data() + aligned_footer_size - 4, &payload_size, 4);
     
     pending_writes_.push_back(footer_buf);
     
-    // Submit up to 64 writes concurrently (Pipelined I/O)
-    auto do_next_writes = std::make_shared<std::function<void()>>();
-    auto current_idx = std::make_shared<size_t>(0);
-    
-    *do_next_writes = [weak = weak_from_this(), do_next_writes, current_idx]() {
-        auto self = weak.lock();
-        if (!self) return;
-        
-        while (*current_idx < self->pending_writes_.size() && self->in_flight_writes_ < 64) {
-            size_t i = (*current_idx)++;
-            self->in_flight_writes_++;
-            
-            uint64_t offset = i < self->pending_writes_.size() - 1 ? i * 4096 : self->current_offset_;
-            self->file_->write(offset, self->pending_writes_[i]->span(), [weak, do_next_writes](int res, uint32_t) {
-                auto self = weak.lock();
-                if (!self) return;
-                
-                self->in_flight_writes_--;
-                if (res < 0) {
-                    if (self->finish_cb_) self->finish_cb_(std::unexpected(std::error_code(-res, std::system_category())));
-                    return;
-                }
-                (*do_next_writes)();
-            });
-        }
-        self->try_finish();
-    };
-    
-    (*do_next_writes)();
+    auto batch = std::make_shared<WriteBatch>();
+    batch->file = std::move(file_);
+    batch->blocks = std::move(pending_writes_);
+    batch->complete = std::move(cb);
+    batch->pump();
 }
 
 SstableReader::SstableReader(widedb::io::EventLoop* loop, const std::string& filepath)
@@ -216,56 +251,70 @@ void SstableReader::init(EmptyCallback cb) {
             return;
         }
         
+        if (res != 4096) {
+            cb(std::unexpected(make_error_code(StorageError::kCorruption)));
+            return;
+        }
         uint32_t payload_size;
         std::memcpy(&payload_size, shared_buf->data() + 4096 - 4, 4);
-        
-        if (payload_size == 0) {
+        const uint64_t aligned_size = (static_cast<uint64_t>(payload_size) + 4 + 4095) & ~uint64_t{4095};
+        if (payload_size < 8 || aligned_size > file_size || aligned_size > std::numeric_limits<int>::max()) {
             cb(std::unexpected(make_error_code(StorageError::kCorruption)));
             return;
         }
 
-        auto parse_footer = [self, cb](uint8_t* buf, uint32_t footer_cap, uint32_t payload_sz) {
-            uint8_t* ptr = buf + footer_cap - 4 - payload_sz;
-            
-            // Parse Index
+        auto parse_footer = [self, cb](const uint8_t* buf, uint32_t footer_cap, uint32_t payload_sz) {
+            const uint8_t* end = buf + footer_cap - 4;
+            const uint8_t* ptr = end - payload_sz;
+            const auto corrupt = [&] { cb(std::unexpected(make_error_code(StorageError::kCorruption))); };
             uint32_t idx_count;
             std::memcpy(&idx_count, ptr, 4); ptr += 4;
-            
+            std::vector<IndexEntry> index;
             for (uint32_t i = 0; i < idx_count; ++i) {
+                if (end - ptr < 4) return corrupt();
                 uint32_t ksz;
                 std::memcpy(&ksz, ptr, 4); ptr += 4;
+                if (static_cast<uint64_t>(end - ptr) < static_cast<uint64_t>(ksz) + 8) return corrupt();
                 std::string key(reinterpret_cast<const char*>(ptr), ksz); ptr += ksz;
-                
                 uint64_t offset;
                 std::memcpy(&offset, ptr, 8); ptr += 8;
-                self->index_.push_back({key, offset});
+                index.push_back({std::move(key), offset});
             }
-            
-            // Parse Filter
+            if (end - ptr < 4) return corrupt();
             uint32_t filter_size;
             std::memcpy(&filter_size, ptr, 4); ptr += 4;
-            std::span<const uint8_t> fspan(ptr, filter_size);
-            self->filter_ = BloomFilter(fspan, 10);
-            
+            if (static_cast<size_t>(end - ptr) < filter_size) return corrupt();
+            std::span<const uint8_t> filter(ptr, filter_size);
+            ptr += filter_size;
+            // Legacy tables end immediately after the Bloom filter.
+            if (ptr != end) {
+                if (end - ptr != kFormatTagSize || std::memcmp(ptr, kFormatMagic, sizeof(kFormatMagic)) != 0)
+                    return corrupt();
+                uint32_t version;
+                std::memcpy(&version, ptr + sizeof(kFormatMagic), sizeof(version));
+                if (version != kFormatVersion) {
+                    cb(std::unexpected(make_error_code(StorageError::kUnsupportedFormat)));
+                    return;
+                }
+            }
+            self->index_ = std::move(index);
+            self->filter_ = BloomFilter(filter, 10);
             cb({});
         };
 
         if (payload_size <= 4092) {
             parse_footer(shared_buf->data(), 4096, payload_size);
         } else {
-            uint32_t total_footer_size = payload_size + 4;
-            uint32_t aligned_footer_size = (total_footer_size + 4095) & ~4095;
-            
-            if (aligned_footer_size > file_size) {
-                cb(std::unexpected(make_error_code(StorageError::kCorruption)));
-                return;
-            }
-            
+            const auto aligned_footer_size = static_cast<uint32_t>(aligned_size);
             auto large_buf = std::make_shared<widedb::io::IoBuffer>(aligned_footer_size);
             self->file_->read(file_size - aligned_footer_size, large_buf->span(), 
                 [self, cb, large_buf, aligned_footer_size, payload_size, parse_footer](int res, uint32_t) {
                     if (res < 0) {
                         cb(std::unexpected(std::error_code(-res, std::system_category())));
+                        return;
+                    }
+                    if (static_cast<uint32_t>(res) != aligned_footer_size) {
+                        cb(std::unexpected(make_error_code(StorageError::kCorruption)));
                         return;
                     }
                     parse_footer(large_buf->data(), aligned_footer_size, payload_size);

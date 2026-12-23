@@ -11,8 +11,8 @@ A hyper-optimized, zero-copy, C++23 immutable block storage SDK designed as a
 foundational layer for building high-performance database engines.
 
 This SDK provides a bare-metal interface for writing and reading Sorted String
-Tables (SSTables). It completely bypasses the OS page cache using Direct I/O
-(`O_DIRECT`) and executes all operations asynchronously via Linux `io_uring`.
+Tables (SSTables). The SSTable builder and reader use buffered
+I/O via Linux `io_uring`; the underlying file wrapper can also request direct I/O.
 
 There are no MemTables, no WALs, and no high-level query planners. It is
 strictly a low-level engine that provides extremely fast, pipelined disk I/O
@@ -24,7 +24,7 @@ with ~0 ms overhead.
   Errors are handled via `std::expected`.
 - **Pure `io_uring`**: Fully asynchronous I/O framework (`EventLoop`,
   `AsyncFile`) leveraging `io_uring` for submission and completion queue polling.
-- **Direct I/O (`O_DIRECT`)**: Reads and writes bypass the kernel page cache.
+- **Direct I/O (`O_DIRECT`)**: Optional in the file wrapper; not a durability guarantee.
   Memory is strictly 4KB-aligned via `posix_memalign`.
 - **Immutable SSTables**: Pipelined concurrent block writes (up to 64 in-flight).
   Footer includes a binary-searchable Index and a Bloom Filter for fast `get()`
@@ -55,4 +55,5 @@ make -j$(nproc)
 
 - Read the [IO Framework docs](docs/framework.md).
 - Read the [Storage Engine docs](docs/storage_engine.md).
+- See the [SSTable V1 file format and finish guarantees](docs/sstable-format.md).
 - Open an issue or start a discussion on GitHub.

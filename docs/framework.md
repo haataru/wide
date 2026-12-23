@@ -4,9 +4,9 @@ This document describes the lowest layer of the SDK: the completely asynchronous
 
 ## Core Concepts
 
-The IO framework is built on two strict principles:
-1. **Asynchronous Execution via io_uring**: All blocking syscalls are eliminated. Reads, writes, and timers are submitted to the Linux kernel via shared memory ring buffers (Submission Queue).
-2. **Direct I/O (O_DIRECT)**: The OS page cache is entirely bypassed. This prevents memory bloat and guarantees that an I/O completion means the data has physically hit the NVMe device or has been read directly into user-space memory.
+Two properties matter for storage callers:
+1. **Asynchronous Execution via io_uring**: Reads, writes, file syncs and timers are submitted to the Linux kernel via shared memory ring buffers (Submission Queue).
+2. **Direct I/O (O_DIRECT)**: When requested and supported, direct I/O bypasses the kernel page cache. Completion of a write alone, buffered or direct, does not imply persistence after power loss.
 
 ## Components
 
@@ -24,7 +24,7 @@ Because `O_DIRECT` strictly requires aligned memory, `std::vector` and `malloc` 
 
 ### 4. AsyncFile
 An RAII wrapper over a Linux file descriptor.
-- Opened strictly with `O_DIRECT | O_RDWR`.
-- Provides `read()` and `write()` methods that accept an `IoBuffer` or `std::span` (ensuring 4KB alignment).
-- Exposes `fsync()` for physical durability guarantees.
-- Submits the operation to the `EventLoop` and calls the user's callback upon hardware completion.
+- Uses the caller’s open flags. Direct I/O is opt-in and open retries without it if needed.
+- Provides `read()` and `write()` methods that accept byte spans; an `IoBuffer` supplies 4KB-aligned storage.
+- Exposes an asynchronous file `fsync()`; callers must check its result.
+- Submits the operation to the `EventLoop` and calls the user's callback upon kernel completion.

@@ -25,7 +25,8 @@ enum class StorageError {
     kCorruption,
     kChecksumMismatch,
     kIoError,
-    kValueTooLarge
+    kValueTooLarge,
+    kUnsupportedFormat
 };
 
 const std::error_category& storage_error_category();
@@ -64,12 +65,9 @@ private:
     
     // Asynchronous writing state
     std::vector<std::shared_ptr<widedb::io::IoBuffer>> pending_writes_;
-    int in_flight_writes_ = 0;
-    EmptyCallback finish_cb_;
     bool finish_called_ = false;
     
     void flush_data_block();
-    void try_finish();
 };
 
 class SstableReader : public std::enable_shared_from_this<SstableReader> {
