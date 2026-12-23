@@ -136,11 +136,8 @@ jobs:
         run: cmake --build build --parallel $(nproc)
 
       - name: Test
-        # detect_leaks=0 - there is a known shared_ptr reference cycle in
-        # SstableBuilder::finish() (the pending-write pump keeps itself alive).
-        # Turn leak detection on once that cycle is fixed.
         env:
-          ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: ctest --test-dir build --output-on-failure --no-tests=error
 

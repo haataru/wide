@@ -1,10 +1,10 @@
 # 02. Storage Engine Architecture
 
-This document details the immutable block storage layer, built entirely over the `io_uring` and `O_DIRECT` primitives from the IO Framework.
+This document details the immutable block storage layer, built entirely over the asynchronous file primitives from the IO Framework.
 
 ## Core Concepts
 
-The engine stores data in Sorted String Tables (SSTables). Unlike traditional systems that map SSTables into the page cache (e.g., via `mmap`), this engine explicitly manages memory and issues direct I/O requests.
+The engine stores data in Sorted String Tables (SSTables). Unlike traditional systems that map SSTables into the page cache (e.g., via `mmap`), this engine uses explicit file reads into its own aligned buffers; SSTable files currently use buffered I/O.
 
 An SSTable is strictly immutable. Once built and closed, it can only be read.
 
@@ -14,7 +14,7 @@ An SSTable is strictly immutable. Once built and closed, it can only be read.
 Responsible for constructing a new SSTable file on disk.
 - **Pipelined I/O**: Instead of waiting for one block to be written to disk before processing the next, the builder accepts key-value pairs synchronously, buffers them into 4KB `IoBuffer`s, and flushes blocks asynchronously. It allows up to 64 concurrent block writes in-flight.
 - **Data Blocks**: Each block stores serialized keys and values. At the end of the 4KB block, it stores an array of "restart points" (offsets to the start of strings) to enable fast binary search within the block.
-- **Footer**: When `finish()` is called, the builder writes the Index and the Bloom Filter to the end of the file. The size of the footer is dynamically aligned to 4096 bytes.
+- **Footer**: When `finish()` is called, the builder writes the Index and the Bloom Filter to the end of the file. The size of the footer is dynamically aligned to 4096 bytes. A successful callback follows completion of all full writes and a successful file `fsync`. See [SSTable V1](sstable-format.md) for the byte layout, compatibility and publication contract.
 
 ### 2. SstableReader
 Responsible for querying an existing SSTable.
