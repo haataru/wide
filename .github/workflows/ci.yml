@@ -160,18 +160,23 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential clang-tidy cmake ninja-build liburing-dev libnuma-dev
+            build-essential clang-tidy-20 cmake ninja-build liburing-dev libnuma-dev
 
       - name: Configure compilation database
         run: |
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_COMPILER=g++ \
             -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             .
 
       - name: Run clang-tidy
         run: |
-          clang-tidy -p build \
+          # Clang 18 exposes an older concepts feature macro, disabling
+          # libstdc++'s C++23 std::expected. Use Clang 20 with the same
+          # GNU standard library as the GCC build.
+          clang-tidy-20 --version
+          clang-tidy-20 -p build \
             --checks='-*,clang-analyzer-*,bugprone-*,performance-*' \
             src/common/types.h \
             src/io/async_file.cpp src/io/async_file.h \
@@ -179,4 +184,4 @@ jobs:
             src/io/io_buffer.cpp src/io/io_buffer.h \
             src/io/io_uring_context.cpp src/io/io_uring_context.h \
             src/storage/bloom_filter.cpp src/storage/bloom_filter.h \
-            src/storage/sstable.cpp src/storage/sstable.h
+            src/storage/sstable.cpp src/storage/sstable.h src/storage/sstable_cursor.cpp
