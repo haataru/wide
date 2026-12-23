@@ -96,6 +96,7 @@ jobs:
         run: |
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=${{ env.CMAKE_BUILD_TYPE }} \
+            -DWIDE_BUILD_BENCHMARKS=ON \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             .
 
