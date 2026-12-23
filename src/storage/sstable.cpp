@@ -110,7 +110,8 @@ void SstableBuilder::flush_data_block() {
         std::memcpy(ptr, entry.key.data(), ksz); ptr += ksz;
         uint32_t vsz = entry.value.size();
         std::memcpy(ptr, &vsz, 4); ptr += 4;
-        std::memcpy(ptr, entry.value.data(), vsz); ptr += vsz;
+        if (vsz != 0) std::memcpy(ptr, entry.value.data(), vsz);
+        ptr += vsz;
         std::memcpy(ptr, &entry.ts, sizeof(Timestamp)); ptr += sizeof(Timestamp);
     }
     
