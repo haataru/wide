@@ -87,3 +87,11 @@ target_compile_options(widedb_core PRIVATE
 # Tests
 enable_testing()
 add_subdirectory(tests/unit)
+
+option(WIDE_BUILD_BENCHMARKS "Build the SSTable benchmark harness" OFF)
+if(WIDE_BUILD_BENCHMARKS)
+    add_executable(wide_bench benchmarks/wide_bench.cpp)
+    target_link_libraries(wide_bench PRIVATE widedb_core)
+    target_compile_options(wide_bench PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME WideBenchmarkSmoke COMMAND wide_bench 1000 32 200)
+endif()
