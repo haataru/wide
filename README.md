@@ -55,5 +55,6 @@ make -j$(nproc)
 
 - Read the [IO Framework docs](docs/framework.md).
 - Read the [Storage Engine docs](docs/storage_engine.md).
+- See the [sequential reads and range scan API](docs/range-scan.md).
 - See the [SSTable V1 file format and finish guarantees](docs/sstable-format.md).
 - Open an issue or start a discussion on GitHub.

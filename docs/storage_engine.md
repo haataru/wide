@@ -26,6 +26,8 @@ Responsible for querying an existing SSTable.
   4. Once the read completes, it performs a binary search inside the block utilizing the block's restart points.
   5. The raw byte value is returned to the caller.
 
+Forward-only readers can also use [range cursors](range-scan.md), with one data block buffered at a time.
+
 ### 3. Bloom Filter
 A probabilistic data structure used to drastically reduce unnecessary disk I/O.
 - Serialized alongside the SSTable index.

@@ -220,6 +220,11 @@ SstableReader::SstableReader(widedb::io::EventLoop* loop, const std::string& fil
     : loop_(loop), filepath_(filepath), filter_(10, 10) {}
 
 void SstableReader::init(EmptyCallback cb) {
+    if (init_called_) {
+        cb(std::unexpected(std::make_error_code(std::errc::operation_not_permitted)));
+        return;
+    }
+    init_called_ = true;
     file_ = std::make_shared<widedb::io::AsyncFile>(loop_, filepath_, O_RDONLY);
     if (!file_->is_open()) {
         cb(std::unexpected(std::error_code(EBADF, std::system_category())));
@@ -299,6 +304,7 @@ void SstableReader::init(EmptyCallback cb) {
             }
             self->index_ = std::move(index);
             self->filter_ = BloomFilter(filter, 10);
+            self->initialized_ = true;
             cb({});
         };
 
