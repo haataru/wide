@@ -73,6 +73,7 @@ target_sources(widedb_core PRIVATE
     src/io/async_file.cpp
     src/storage/bloom_filter.cpp
     src/storage/sstable.cpp
+    src/storage/sstable_cursor.cpp
 )
 
 target_compile_options(widedb_core PRIVATE

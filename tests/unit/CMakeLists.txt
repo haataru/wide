@@ -5,6 +5,7 @@ target_sources(widedb_unit_tests PRIVATE
     test_async_file.cpp
     test_sstable.cpp
     test_sstable_format.cpp
+    test_sstable_cursor.cpp
     test_bloom_filter.cpp
     test_sstable_large_value.cpp
 )
